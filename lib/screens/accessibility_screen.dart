@@ -1,7 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+import '../models/error_type.dart';
 import '../providers/accessibility_provider.dart';
 import '../services/accessibility_command_service.dart';
+import '../services/error_handler.dart';
 import '../services/speech_service.dart';
 import '../services/tts_service.dart';
 
@@ -28,10 +30,8 @@ class _AccessibilityScreenState extends State<AccessibilityScreen> {
   final TtsService _ttsService = TtsService();
   final AccessibilityVoiceController _controller = AccessibilityVoiceController();
   bool _leaving = false;
-  // Guards against speech_to_text firing both onResult AND onDone for the
-  // same listening round (it does, once recognition finishes) - without
-  // this, a single spoken command could kick off two overlapping listen
-  // loops.
+  // Prevents a no-speech error from starting another listen loop after a
+  // result has already started processing.
   bool _gotResultThisRound = false;
   String _status = 'Menyiapkan...';
 
@@ -54,17 +54,19 @@ class _AccessibilityScreenState extends State<AccessibilityScreen> {
     setState(() => _status = 'Mendengarkan perintah aksesibilitas...');
     await _speechService.startListening(
       onResult: _handleResult,
-      onDone: () {
-        // Nothing recognized this round (silence/timeout) - just keep
-        // listening quietly rather than giving up, since this menu is
-        // meant to stay voice-controlled the whole time it's open. If a
-        // result already came in, _handleResult is already driving the
-        // next round, so skip starting a second one here.
-        if (!_gotResultThisRound && !_leaving && mounted) {
-          Future.delayed(const Duration(milliseconds: 400), _listenLoop);
-        }
-      },
+      onError: _handleListeningError,
     );
+  }
+
+  void _handleListeningError(ErrorType type) {
+    if (_leaving || !mounted) return;
+    if (type == ErrorType.noSpeech) {
+      if (!_gotResultThisRound) {
+        Future.delayed(const Duration(milliseconds: 400), _listenLoop);
+      }
+      return;
+    }
+    setState(() => _status = ErrorHandler().getMessage(type));
   }
 
   Future<void> _handleResult(String text) async {

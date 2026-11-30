@@ -15,6 +15,14 @@ class TtsService {
     _ready = true;
   }
 
+  Future<void> setRate(double rate) async {
+    if (!_ready) {
+      await init(rate: rate);
+      return;
+    }
+    await _tts.setSpeechRate(rate);
+  }
+
   /// Membacakan [text] dan selesai setelah pembacaan berakhir.
   /// Melempar AppException(ErrorType.ttsError) bila gagal diputar.
   Future<void> speak(String text) async {

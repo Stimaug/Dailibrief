@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+import '../models/error_type.dart';
 import '../services/command_service.dart';
+import '../services/error_handler.dart';
 import '../services/speech_service.dart';
 import '../services/tts_service.dart';
 import '../providers/accessibility_provider.dart';
@@ -25,8 +27,7 @@ class _HelpScreenState extends State<HelpScreen> {
   final SpeechService _speech = SpeechService();
   bool _leaving = false;
   bool _busy = false; // true while TTS is speaking, to avoid overlapping mic
-  // Guards against speech_to_text firing both onResult AND onDone for the
-  // same listening round.
+  // Prevents a no-speech error from restarting a round after a result.
   bool _gotResultThisRound = false;
   String _status = 'Membacakan bantuan...';
 
@@ -57,12 +58,19 @@ class _HelpScreenState extends State<HelpScreen> {
     setState(() => _status = 'Mendengarkan... sebutkan "kembali" untuk pulang');
     await _speech.startListening(
       onResult: _handleResult,
-      onDone: () {
-        if (!_gotResultThisRound && !_leaving && mounted) {
-          Future.delayed(const Duration(milliseconds: 400), _listen);
-        }
-      },
+      onError: _handleListeningError,
     );
+  }
+
+  void _handleListeningError(ErrorType type) {
+    if (_leaving || !mounted) return;
+    if (type == ErrorType.noSpeech) {
+      if (!_gotResultThisRound) {
+        Future.delayed(const Duration(milliseconds: 400), _listen);
+      }
+      return;
+    }
+    setState(() => _status = ErrorHandler().getMessage(type));
   }
 
   Future<void> _handleResult(String text) async {

@@ -14,6 +14,7 @@ class SpeechService {
   static const Duration processingDelay = Duration(milliseconds: 800);
 
   final stt.SpeechToText _speech = stt.SpeechToText();
+  bool get isListening => _speech.isListening;
   bool _isInitialized = false;
   bool _finished = false; // hasil/error sudah dikirim untuk sesi ini
   String _lastWords = ''; // teks terakhir (parsial) sebagai cadangan
@@ -64,16 +65,16 @@ class SpeechService {
     if (session != _session) return;
 
     await _speech.listen(
-      localeId: localeId,
       onResult: (result) {
         if (session != _session) return;
         final words = result.recognizedWords.trim();
         if (words.isNotEmpty) _lastWords = words;
         if (result.finalResult && words.isNotEmpty) _deliver(words);
       },
-      listenFor: const Duration(seconds: 15),
-      pauseFor: const Duration(seconds: 4),
       listenOptions: stt.SpeechListenOptions(
+        localeId: localeId,
+        listenFor: const Duration(seconds: 15),
+        pauseFor: const Duration(seconds: 4),
         partialResults: true, // agar ada cadangan teks bila final terlambat
         cancelOnError: false,
       ),

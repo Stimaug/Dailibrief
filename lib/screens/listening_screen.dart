@@ -3,6 +3,7 @@ import 'package:provider/provider.dart';
 import '../services/speech_service.dart';
 import '../services/command_service.dart';
 import '../services/tts_service.dart';
+import '../models/error_type.dart';
 import '../providers/history_provider.dart';
 import '../providers/accessibility_provider.dart';
 import '../models/command_history_item.dart';
@@ -39,18 +40,12 @@ class _ListeningScreenState extends State<ListeningScreen> {
 
     await _speechService.startListening(
       onResult: (text) => _handleResult(text),
-      onDone: () {
-        // If listening ended with no result at all (e.g. mic unavailable,
-        // permission denied, or nothing understood), show an error.
-        if (!_finished) {
-          _handleResult('');
-        }
-      },
+      onError: (type) => _handleRecognitionError(type),
     );
   }
 
   Future<void> _handleResult(String recognizedText) async {
-    if (_finished) return;
+    if (_finished || !mounted) return;
     _finished = true;
     setState(() => _processing = true);
 
@@ -74,9 +69,18 @@ class _ListeningScreenState extends State<ListeningScreen> {
     }
 
     final result = await _commandService.process(recognizedText);
+    _showResult(result);
+  }
 
+  void _handleRecognitionError(ErrorType type) {
+    if (_finished || !mounted) return;
+    _finished = true;
+    setState(() => _processing = true);
+    _showResult(_commandService.errorResult(type));
+  }
+
+  void _showResult(CommandResult result) {
     if (!mounted) return;
-
     context.read<HistoryProvider>().add(
           CommandHistoryItem(
             title: result.title,
@@ -137,7 +141,8 @@ class _ListeningScreenState extends State<ListeningScreen> {
               OutlinedButton.icon(
                 onPressed: _cancel,
                 icon: const Icon(Icons.close, color: Colors.white),
-                label: const Text('Batal', style: TextStyle(color: Colors.white)),
+                label:
+                    const Text('Batal', style: TextStyle(color: Colors.white)),
                 style: OutlinedButton.styleFrom(
                   side: const BorderSide(color: Colors.white54),
                   padding:

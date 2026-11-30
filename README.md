@@ -35,6 +35,64 @@ Folder `android/` di sini hanya berisi `AndroidManifest.xml` (izin RECORD_AUDIO,
    ```
 7. Buka di Android Studio via `File > Open` pada folder `dailybrief_app`.
 
+## Integrasi Gemini
+
+Fitur "tanya Gemini" dipakai untuk pertanyaan penjelasan di luar lima perintah inti (hari, tanggal, waktu, cuaca, lokasi). Kelima perintah inti tetap dijalankan seperti sebelumnya tanpa memanggil Gemini.
+
+### Menyiapkan API key
+
+1. Salin berkas contoh di root repo:
+   ```
+   copy env.example.json env.json
+   ```
+2. Isi `env.json` dengan API key dari [Google AI Studio](https://aistudio.google.com/app/apikey):
+   ```json
+   { "GEMINI_API_KEY": "API_KEY_ANDA" }
+   ```
+3. Jalankan dari root repo dengan:
+   ```
+   flutter run --dart-define-from-file=env.json
+   ```
+   Tanpa berkas, bisa juga:
+   ```
+   flutter run --dart-define=GEMINI_API_KEY=API_KEY_ANDA
+   ```
+Untuk build rilis, pakai pola yang sama, misalnya:
+   ```
+   flutter build apk --dart-define-from-file=env.json
+   ```
+
+`env.json` sudah masuk `.gitignore` dan **tidak boleh di-commit**. `env.example.json` hanya berisi placeholder. Tanpa API key, aplikasi tetap berjalan, tetapi pertanyaan AI akan gagal dan menampilkan pesan kesalahan AI. Sebaiknya key juga dibatasi (API key restrictions) di Google Cloud.
+
+### Model dan request
+
+- Model: **`gemini-3.5-flash-lite`**, diatur di `AppConfig.geminiModel` (`lib/config/app_config.dart`).
+- Endpoint: REST `v1beta/models/{model}:generateContent` dengan header `x-goog-api-key`.
+- `maxOutputTokens: 400`, timeout **10 detik per request**, dan satu kali retry untuk HTTP 500/503 (jadi waktu tunggu maksimal sekitar 20 detik).
+- Jawaban dibersihkan dari markdown dan dibatasi 2-3 kalimat agar enak dibacakan TTS.
+
+### Contoh pertanyaan
+
+- "kenapa hujan terjadi"
+- "apa itu zona waktu"
+- "apa bedanya cuaca dan iklim"
+- "jelaskan siklus air"
+- "ceritakan sejarah kota Batam"
+- "artinya apa?"
+
+Penanda yang mengarahkan ucapan ke Gemini: **kenapa, mengapa, jelaskan, apa itu, apa bedanya, ceritakan, artinya, sejarah**. Kata **"bagaimana"** atau **"apa"** saja tidak dijadikan penanda, sehingga "bagaimana cuaca besok di Medan" tetap menjadi perintah cuaca.
+
+Konteks yang dikirim bersama pertanyaan berasal dari data yang sudah ada: tanggal/jam saat ini, lokasi pengguna (kelurahan/kecamatan/kota dari GPS), tempat terakhir yang ditanyakan, dan cuaca terakhir bila diambil kurang dari 30 menit lalu. Tidak ada request jaringan tambahan hanya untuk menyusun konteks.
+
+Saat menunggu lebih dari 3 detik, aplikasi mengucapkan "Sebentar ya, saya carikan jawabannya." Jawaban tampil di kartu hasil dengan label kecil **"Dijawab oleh Gemini"**; teks yang tampil sama persis dengan yang dibacakan TTS, dan kartunya bisa di-scroll untuk jawaban panjang.
+
+### Batasan tier gratis
+
+- Kuota (request per menit/hari dan token per menit) berbeda per proyek serta dapat berubah; cek angka terbaru di Google AI Studio → **API limits**.
+- Bila kuota habis (HTTP 429), aplikasi menyampaikan: "Maaf, kuota layanan AI sudah habis. Coba lagi nanti."
+- Model tertentu mungkin tidak tersedia pada tier gratis; HTTP 404 ditampilkan sebagai kesalahan "Model Gemini tidak ditemukan".
+- Tetap pantau pemakaian dan jangan menaruh API key di source control.
+
 ## Catatan teknis
 
 - **Lokasi (100% gratis, tanpa API key)**: posisi dari GPS akurasi tinggi; alamat sampai jalan dari **OpenStreetMap Nominatim** (reverse geocoding zoom 18). Nama tempat/kota (mis. "Medan") dicari lewat Nominatim, cadangan **Open-Meteo Geocoding**. Google Maps sudah dihapus.
@@ -53,10 +111,12 @@ Folder `android/` di sini hanya berisi `AndroidManifest.xml` (izin RECORD_AUDIO,
 ```
 lib/
   main.dart
+  config/app_config.dart
   theme/app_theme.dart
   widgets/brand.dart
   controllers/voice_command_controller.dart
   models/error_type.dart
-  services/{speech,tts,command,weather,bmkg,location,error_handler}_service.dart
+  services/{speech,tts,command,weather,bmkg,location,gemini}.dart
+  services/error_handler.dart
   screens/{splash,home}_screen.dart
 ```

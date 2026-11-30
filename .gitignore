@@ -24,6 +24,8 @@ migrate_working_dir/
 #.vscode/
 
 # Flutter/Dart/Pub related
+# API key Gemini lokal (dibuat dari env.example.json; jangan di-commit)
+env.json
 **/doc/api/
 **/ios/Flutter/.last_build_id
 .dart_tool/

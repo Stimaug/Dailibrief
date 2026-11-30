@@ -7,6 +7,9 @@ enum ErrorType {
   noInternet,
   apiError,
   ttsError,
+  aiTimeout,
+  aiQuotaExceeded,
+  aiFailed,
 }
 
 /// Exception bertipe, dilempar oleh layanan agar controller tahu jenis

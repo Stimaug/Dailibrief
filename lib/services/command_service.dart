@@ -5,9 +5,18 @@ import 'error_handler.dart';
 import 'weather_service.dart';
 import 'bmkg_service.dart';
 import 'location_service.dart';
+import 'gemini_service.dart';
 
 /// Enumerasi CommandType (SKPPL Tabel 4.21).
-enum CommandType { hari, tanggal, waktu, cuaca, lokasi, tidakDikenali }
+enum CommandType {
+  hari,
+  tanggal,
+  waktu,
+  cuaca,
+  lokasi,
+  tidakDikenali,
+  askAI,
+}
 
 class CommandResult {
   final CommandType type;
@@ -37,10 +46,45 @@ class CommandResult {
 /// place lookups ("lokasi Politeknik Negeri Batam"), not just "today" and
 /// "my current location".
 class CommandService {
-  final WeatherService _weatherService = WeatherService();
-  final BmkgService _bmkgService = BmkgService();
-  final LocationService _locationService = LocationService();
+  static const List<String> availableCommands = [
+    'Hari ini hari apa?',
+    'Tanggal berapa hari ini?',
+    'Sekarang jam berapa?',
+    'Bagaimana cuaca hari ini?',
+    'Cuaca besok di Medan',
+    'Di mana lokasi saya?',
+  ];
+
+  CommandService({
+    GeminiService? geminiService,
+    WeatherService? weatherService,
+    BmkgService? bmkgService,
+    LocationService? locationService,
+    DateTime Function()? now,
+    void Function()? onAiWaitStarted,
+  })  : _gemini = geminiService ?? GeminiService(),
+        _weatherService = weatherService ?? WeatherService(),
+        _bmkgService = bmkgService ?? BmkgService(),
+        _locationService = locationService ?? LocationService(),
+        _now = now ?? DateTime.now,
+        _onAiWaitStarted = onAiWaitStarted;
+
+  final WeatherService _weatherService;
+  final BmkgService _bmkgService;
+  final LocationService _locationService;
   final ErrorHandler _errorHandler = ErrorHandler();
+  final GeminiService _gemini;
+  final DateTime Function() _now;
+  final void Function()? _onAiWaitStarted;
+
+  /// Hanya diisi dari perintah yang memakai GPS, tanpa jalan/nomor rumah.
+  String? _lastUserLocation;
+
+  /// Hasil pencarian nama tempat terakhir (bukan GPS pengguna).
+  String? _lastAskedPlace;
+
+  String? _lastWeatherContext;
+  DateTime? _lastWeatherFetchedAt;
 
   /// Indonesian month names, used to recognize a specific date mentioned in
   /// a sentence (e.g. "tanggal 25 desember hari apa").
@@ -87,6 +131,21 @@ class CommandService {
       return _error(ErrorType.noSpeech);
     }
 
+    // Penjelasan umum didahulukan agar "apa itu zona waktu" tidak jatuh ke
+    // perintah waktu. "bagaimana" dan "apa" sengaja tidak dijadikan penanda.
+    if (_matches(text, const [
+      'kenapa',
+      'mengapa',
+      'jelaskan',
+      'apa itu',
+      'apa bedanya',
+      'ceritakan',
+      'artinya',
+      'sejarah',
+    ])) {
+      return _askAI(text);
+    }
+
     // Cuaca diperiksa paling awal agar kalimat seperti "cuaca hari ini",
     // "cuaca besok di medan" atau "cuaca tanggal 10 desember" tidak
     // dijawab sebagai pertanyaan hari/tanggal.
@@ -131,8 +190,12 @@ class CommandService {
       return _hari(offset);
     }
 
-    return _error(ErrorType.unknownCommand);
+    // Bukan perintah inti: coba jawab dengan Gemini. ErrorType hanya dipakai
+    // bila Gemini sendiri yang gagal.
+    return _askAI(text);
   }
+
+  CommandResult errorResult(ErrorType type) => _error(type);
 
   bool _matches(String text, List<String> keywords) {
     return keywords.any((k) => text.contains(k));
@@ -518,12 +581,16 @@ class CommandService {
         lon = place.longitude;
         address = place.address;
         placeLabel = place.name ?? _capitalize(placeQuery);
+        _lastAskedPlace = '$placeLabel, ${place.description}';
       } else {
         final loc = await _locationService.getCurrentLocation();
         lat = loc.latitude;
         lon = loc.longitude;
         address = loc.address;
         placeLabel = loc.cityName;
+        final userLocation =
+            loc.address == null ? '' : _userLocationLabel(loc.address!);
+        if (userLocation.isNotEmpty) _lastUserLocation = userLocation;
       }
       // BMKG butuh kelurahan/desa; nama kota saja (mis. "Medan") belum cukup.
       final canUseBmkg = address != null &&
@@ -546,6 +613,12 @@ class CommandService {
 
       // 3) Susun jawaban.
       final place = placeQuery == null ? (weather.area ?? placeLabel) : placeLabel;
+
+      // Konteks cuaca hanya memakai data yang baru saja diambil; tidak ada
+      // request tambahan di sini.
+      _lastWeatherContext = '${_weatherTitle(offset, date).toLowerCase()} '
+          'di $place, ${weather.spoken}, sumber ${weather.source}';
+      _lastWeatherFetchedAt = _now();
       final title = _weatherTitle(offset, date);
 
       if (offset == 0) {
@@ -756,6 +829,8 @@ class CommandService {
         // GPS ada, tetapi alamat tidak bisa diterjemahkan (mis. offline).
         return _error(ErrorType.apiError);
       }
+      final userLocation = _userLocationLabel(address);
+      if (userLocation.isNotEmpty) _lastUserLocation = userLocation;
       return CommandResult(
         type: CommandType.lokasi,
         title: 'Lokasi',
@@ -773,6 +848,8 @@ class CommandService {
     try {
       final place = await _locationService.findPlace(placeName);
       final address = place.address;
+      _lastAskedPlace =
+          '${place.name ?? _capitalize(placeName)}, ${place.description}';
       return CommandResult(
         type: CommandType.lokasi,
         title: 'Lokasi',
@@ -793,6 +870,70 @@ class CommandService {
         .split(' ')
         .map((w) => w.isEmpty ? w : '${w[0].toUpperCase()}${w.substring(1)}')
         .join(' ');
+  }
+
+  /// Pertanyaan di luar lima perintah inti dijawab Gemini.
+  ///
+  /// Controller sudah berada di `VoiceState.processing` saat method ini
+  /// dipanggil, dan akan berpindah ke `speaking` setelah hasil dikembalikan.
+  Future<CommandResult> _askAI(String text) async {
+    // Beri kesempatan controller memberi pengumuman bila Gemini lambat.
+    _onAiWaitStarted?.call();
+    try {
+      final jawaban = await _gemini.ask(
+        text,
+        konteks: _buildAiContext(),
+      );
+      return CommandResult(
+        type: CommandType.askAI,
+        title: 'Jawaban AI',
+        spokenText: jawaban,
+        displayValue: jawaban,
+        icon: Icons.smart_toy,
+      );
+    } catch (e) {
+      return _error(_errorHandler.classify(e));
+    }
+  }
+
+  /// Susun konteks hanya dari nilai lokal: waktu saat ini dan data terakhir
+  /// yang pernah diambil perintah cuaca/lokasi.
+  String _buildAiContext() {
+    final now = _now();
+    final waktu = intl.DateFormat('EEEE, d MMMM yyyy HH:mm', 'id_ID').format(now);
+    final lines = <String>[
+      'Tanggal dan jam saat ini: $waktu.',
+    ];
+
+    final lokasiPengguna = _lastUserLocation;
+    if (lokasiPengguna != null && lokasiPengguna.isNotEmpty) {
+      lines.add('Lokasi pengguna: $lokasiPengguna');
+    }
+
+    final tempatDitanyakan = _lastAskedPlace;
+    if (tempatDitanyakan != null && tempatDitanyakan.isNotEmpty) {
+      lines.add('Tempat yang terakhir ditanyakan: $tempatDitanyakan');
+    }
+
+    final fetchedAt = _lastWeatherFetchedAt;
+    if (_lastWeatherContext != null &&
+        fetchedAt != null &&
+        now.difference(fetchedAt).inMinutes <= 30) {
+      final jam = intl.DateFormat('HH:mm').format(fetchedAt);
+      lines.add('Cuaca terakhir (diambil pukul $jam): $_lastWeatherContext');
+    }
+
+    return lines.join('\n');
+  }
+
+  /// Hanya kelurahan, kecamatan, dan kota/kabupaten; jalan dan nomor rumah
+  /// sengaja dibuang supaya lokasi pengguna tidak ambigu.
+  String _userLocationLabel(AddressDetail address) {
+    return <String>[
+      address.kelurahan ?? '',
+      address.kecamatan ?? '',
+      address.kotaRaw ?? '',
+    ].where((part) => part.trim().isNotEmpty).join(', ');
   }
 
   CommandResult _error(ErrorType type) {

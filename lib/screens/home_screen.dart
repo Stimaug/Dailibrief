@@ -9,7 +9,10 @@ import '../widgets/brand.dart';
 /// 6.5 Berbicara / Hasil (speaking), 6.6 Terjadi Kesalahan (error).
 /// Seluruh layar dapat diketuk untuk memulai perintah suara.
 class HomeScreen extends StatefulWidget {
-  const HomeScreen({super.key});
+  const HomeScreen({super.key, this.controller});
+
+  /// Bisa disuntikkan untuk test tampilan tanpa menyentuh layanan asli.
+  final VoiceCommandController? controller;
 
   @override
   State<HomeScreen> createState() => _HomeScreenState();
@@ -17,7 +20,8 @@ class HomeScreen extends StatefulWidget {
 
 class _HomeScreenState extends State<HomeScreen>
     with SingleTickerProviderStateMixin {
-  final VoiceCommandController _c = VoiceCommandController();
+  late final VoiceCommandController _c =
+      widget.controller ?? VoiceCommandController();
   late final AnimationController _pulse = AnimationController(
     vsync: this,
     duration: const Duration(milliseconds: 1000),
@@ -256,43 +260,50 @@ class _Hint extends StatelessWidget {
 }
 
 /// Kartu hasil: judul jenis informasi, ikon, nilai utama, dan keterangan.
+///
+/// Untuk jawaban Gemini, label kecil ditampilkan di atas teks yang **sama**
+/// persisnya dengan yang dibacakan TTS. Karena jawaban bisa panjang, area
+/// teksnya dibatasi tingginya dan bisa di-scroll.
 class _ResultCard extends StatelessWidget {
   final CommandResult result;
   const _ResultCard({required this.result});
 
-  String get _label =>
-      result.title.toUpperCase();
+  bool get _isAi => result.type == CommandType.askAI;
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      width: double.infinity,
-      margin: const EdgeInsets.symmetric(horizontal: 32),
-      padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 28),
-      decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(24),
-        border: Border.all(color: AppColors.border),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withValues(alpha: 0.06),
-            blurRadius: 24,
-            offset: const Offset(0, 8),
-          ),
-        ],
-      ),
-      child: Column(
-        children: [
-          Text(
-            _label,
-            style: const TextStyle(
-              fontSize: 12,
-              letterSpacing: 2,
-              fontWeight: FontWeight.w700,
-              color: AppColors.primary,
-            ),
-          ),
-          const SizedBox(height: 18),
+    final content = Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _isAi
+            ? Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(result.icon, size: 16, color: AppColors.primary),
+                  const SizedBox(width: 6),
+                  const Text(
+                    'Dijawab oleh Gemini',
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w700,
+                      color: AppColors.primary,
+                    ),
+                  ),
+                ],
+              )
+            : Text(
+                result.title.toUpperCase(),
+                textAlign: TextAlign.center,
+                style: const TextStyle(
+                  fontSize: 12,
+                  letterSpacing: 2,
+                  fontWeight: FontWeight.w700,
+                  color: AppColors.primary,
+                ),
+              ),
+        SizedBox(height: _isAi ? 12 : 18),
+        if (!_isAi) ...[
           Container(
             width: 72,
             height: 72,
@@ -303,24 +314,58 @@ class _ResultCard extends StatelessWidget {
             child: Icon(result.icon, size: 34, color: AppColors.primary),
           ),
           const SizedBox(height: 18),
+        ],
+        Text(
+          _isAi ? result.spokenText : result.displayValue,
+          textAlign: _isAi ? TextAlign.start : TextAlign.center,
+          style: _isAi
+              ? const TextStyle(
+                  fontSize: 18,
+                  height: 1.45,
+                  fontWeight: FontWeight.w500,
+                  color: AppColors.text,
+                )
+              : const TextStyle(
+                  fontSize: 26,
+                  fontWeight: FontWeight.w800,
+                  color: AppColors.text,
+                ),
+        ),
+        if (!_isAi && result.subValue != null) ...[
+          const SizedBox(height: 6),
           Text(
-            result.displayValue,
+            result.subValue!,
             textAlign: TextAlign.center,
-            style: const TextStyle(
-              fontSize: 26,
-              fontWeight: FontWeight.w800,
-              color: AppColors.text,
-            ),
+            style: const TextStyle(fontSize: 16, color: AppColors.textMuted),
           ),
-          if (result.subValue != null) ...[
-            const SizedBox(height: 6),
-            Text(
-              result.subValue!,
-              textAlign: TextAlign.center,
-              style: const TextStyle(fontSize: 16, color: AppColors.textMuted),
+        ],
+      ],
+    );
+
+    return ConstrainedBox(
+      constraints: BoxConstraints(
+        maxHeight: _isAi ? MediaQuery.sizeOf(context).height * 0.38 : double.infinity,
+      ),
+      child: Container(
+        width: double.infinity,
+        margin: const EdgeInsets.symmetric(horizontal: 32),
+        padding: EdgeInsets.symmetric(
+          horizontal: _isAi ? 20 : 24,
+          vertical: _isAi ? 20 : 28,
+        ),
+        decoration: BoxDecoration(
+          color: Colors.white,
+          borderRadius: BorderRadius.circular(24),
+          border: Border.all(color: AppColors.border),
+          boxShadow: [
+            BoxShadow(
+              color: Colors.black.withValues(alpha: 0.06),
+              blurRadius: 24,
+              offset: const Offset(0, 8),
             ),
           ],
-        ],
+        ),
+        child: _isAi ? SingleChildScrollView(child: content) : content,
       ),
     );
   }
