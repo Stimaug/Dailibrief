@@ -29,6 +29,9 @@ dependencies:
   # Permission handling (microphone, location)
   permission_handler: ^13.0.2
 
+  # Buka URL eksternal (Google Maps rute/navigasi)
+  url_launcher: ^6.3.1
+
   # Local date/day formatting in Bahasa Indonesia
   intl: ^0.20.3
   provider: ^6.1.5+1

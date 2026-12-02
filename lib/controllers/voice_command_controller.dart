@@ -1,12 +1,18 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
+import 'package:url_launcher/url_launcher.dart';
 import '../models/error_type.dart';
 import '../services/command_service.dart';
 import '../services/error_handler.dart';
 import '../services/gemini_service.dart';
 import '../services/speech_service.dart';
 import '../services/tts_service.dart';
+
+typedef UrlLauncher = Future<bool> Function(
+  Uri url, {
+  LaunchMode mode,
+});
 
 /// State aplikasi (SKPPL Tabel 4.23). Fetching Data digabung ke
 /// [processing] pada tampilan (Bab 6.4).
@@ -19,8 +25,12 @@ class VoiceCommandController extends ChangeNotifier {
     SpeechService? speech,
     TtsService? tts,
     GeminiService? gemini,
+    UrlLauncher? urlLauncher,
   })  : _speech = speech ?? SpeechService(),
-        _tts = tts ?? TtsService() {
+        _tts = tts ?? TtsService(),
+        _urlLauncher = urlLauncher ??
+            ((uri, {mode = LaunchMode.platformDefault}) =>
+                launchUrl(uri, mode: mode)) {
     _commands = CommandService(
       geminiService: gemini,
       onAiWaitStarted: _startAiWaitPrompt,
@@ -31,6 +41,7 @@ class VoiceCommandController extends ChangeNotifier {
   final TtsService _tts;
   late final CommandService _commands;
   final ErrorHandler _errors = ErrorHandler();
+  final UrlLauncher _urlLauncher;
 
   VoiceState state = VoiceState.idle;
   String recognizedText = '';
@@ -177,6 +188,26 @@ class VoiceCommandController extends ChangeNotifier {
       return;
     }
     if (session != _session) return;
+
+    if (r.launchUri != null) {
+      try {
+        final launched = await _urlLauncher(
+          r.launchUri!,
+          mode: LaunchMode.externalApplication,
+        );
+        if (!launched) throw Exception('launch failed');
+      } catch (_) {
+        if (session != _session) return;
+        try {
+          await _tts.speak(
+            'Maaf, saya tidak bisa membuka Google Maps saat ini.',
+          );
+        } catch (_) {
+          // Pesan tetap ditangani secara visual.
+        }
+      }
+      if (session != _session) return;
+    }
 
     // Jawaban selesai: layar bisa diketuk lagi untuk pertanyaan baru.
     speakingDone = true;

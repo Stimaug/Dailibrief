@@ -14,6 +14,7 @@ enum CommandType {
   waktu,
   cuaca,
   lokasi,
+  rute,
   tidakDikenali,
   askAI,
 }
@@ -27,6 +28,7 @@ class CommandResult {
   final IconData icon;
   final bool isError;
   final ErrorType? errorType;
+  final Uri? launchUri;
 
   CommandResult({
     required this.type,
@@ -37,6 +39,7 @@ class CommandResult {
     this.subValue,
     this.isError = false,
     this.errorType,
+    this.launchUri,
   });
 }
 
@@ -144,6 +147,12 @@ class CommandService {
       'sejarah',
     ])) {
       return _askAI(text);
+    }
+
+    // Rute/navigasi diperiksa sebelum lokasi agar "rute ke ..." tidak jatuh
+    // ke perintah lokasi atau Gemini.
+    if (_isRouteQuery(text)) {
+      return _rute(text);
     }
 
     // Cuaca diperiksa paling awal agar kalimat seperti "cuaca hari ini",
@@ -870,6 +879,127 @@ class CommandService {
         .split(' ')
         .map((w) => w.isEmpty ? w : '${w[0].toUpperCase()}${w.substring(1)}')
         .join(' ');
+  }
+
+  // ---------------------------------------------------------------------
+  // Rute / navigasi
+  // ---------------------------------------------------------------------
+
+  static const List<String> _routeKeywords = [
+    'rute',
+    'navigasi',
+    'arah ke',
+    'cara ke',
+    'petunjuk jalan',
+    'antar saya ke',
+  ];
+
+  bool _isRouteQuery(String text) => _matches(text, _routeKeywords);
+
+  String? _extractRouteDestination(String text) {
+    var t = ' $text ';
+    for (final phrase in _routeKeywords) {
+      t = t.replaceAll(' $phrase ', ' ');
+    }
+    // Buang kata mode transportasi agar tidak ikut nama tujuan.
+    t = t.replaceAll(' transportasi umum ', ' ');
+    t = t.replaceAll(' jalan kaki ', ' ');
+    t = t.replaceAll(' motor ', ' ');
+    t = t.replaceAll(' bus ', ' ');
+    // Buang kata penanda arah/tujuan yang umum tersisa.
+    t = t.replaceAll(RegExp(r'\s+'), ' ');
+    const filler = {
+      'ke',
+      'menuju',
+      'arah',
+      'dari',
+      'sini',
+      'saya',
+      'aku',
+      'tolong',
+      'dong',
+      'ya',
+      'minta',
+      'carikan',
+      'cari',
+      'buatkan',
+      'bikin',
+      'naik',
+      'pakai',
+      'dengan',
+    };
+    final tokens = t
+        .trim()
+        .split(' ')
+        .where((w) => w.isNotEmpty && !filler.contains(w))
+        .toList();
+    final result = tokens.join(' ').trim();
+    return result.isEmpty ? null : result;
+  }
+
+  String _routeTravelMode(String text) {
+    if (text.contains('jalan kaki')) return 'walking';
+    if (text.contains('motor')) return 'two-wheeler';
+    if (text.contains('transportasi umum') || text.contains('bus')) {
+      return 'transit';
+    }
+    return 'driving';
+  }
+
+  Future<CommandResult> _rute(String text) async {
+    final destination = _extractRouteDestination(text);
+    if (destination == null) {
+      return _error(ErrorType.unknownCommand);
+    }
+
+    try {
+      final place = await _locationService.findPlace(destination);
+      final mode = _routeTravelMode(text);
+      final rawName = (place.name != null && place.name!.trim().isNotEmpty)
+          ? place.name!.trim()
+          : destination;
+      final placeName =
+          rawName == rawName.toLowerCase() ? _capitalize(rawName) : rawName;
+      final uri = Uri.https('www.google.com', '/maps/dir/', {
+        'api': '1',
+        'destination': '${place.latitude},${place.longitude}',
+        'travelmode': mode,
+        'dir_action': 'navigate',
+      });
+
+      return CommandResult(
+        type: CommandType.rute,
+        title: 'Rute',
+        spokenText: 'Membuka Google Maps untuk rute ke $placeName.',
+        displayValue: placeName,
+        subValue: place.description,
+        icon: Icons.directions,
+        launchUri: uri,
+      );
+    } catch (e) {
+      final type = _errorHandler.classify(e);
+      final message = switch (type) {
+        ErrorType.noInternet =>
+          'Maaf, saya tidak bisa mencari rute karena tidak ada koneksi internet',
+        ErrorType.apiError =>
+          'Maaf, saya tidak bisa menemukan tempat tujuan yang Anda maksud',
+        _ => _errorHandler.getMessage(type),
+      };
+      final hint = switch (type) {
+        ErrorType.noInternet => 'Periksa koneksi, lalu ketuk layar untuk mengulang',
+        ErrorType.apiError => 'Coba sebutkan nama tempat yang lebih jelas',
+        _ => _errorHandler.getHint(type),
+      };
+      return CommandResult(
+        type: CommandType.rute,
+        title: 'Rute',
+        spokenText: '$message. $hint.',
+        displayValue: message,
+        icon: Icons.directions_off,
+        isError: true,
+        errorType: type,
+      );
+    }
   }
 
   /// Pertanyaan di luar lima perintah inti dijawab Gemini.

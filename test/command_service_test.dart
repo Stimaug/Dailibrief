@@ -27,6 +27,10 @@ class FakeGemini extends GeminiService {
 }
 
 class FakeLocationService extends LocationService {
+  FakeLocationService({this.throwOnFind});
+
+  final Object? throwOnFind;
+
   @override
   Future<LocationResult> getCurrentLocation() async {
     return LocationResult(
@@ -45,6 +49,7 @@ class FakeLocationService extends LocationService {
 
   @override
   Future<PlaceResult> findPlace(String query) async {
+    if (throwOnFind != null) throw throwOnFind!;
     return PlaceResult(
       -6.8,
       112.1,
@@ -91,10 +96,11 @@ class FakeWeatherService extends WeatherService {
 CommandService buildService({
   required FakeGemini gemini,
   DateTime Function()? now,
+  FakeLocationService? locationService,
 }) {
   return CommandService(
     geminiService: gemini,
-    locationService: FakeLocationService(),
+    locationService: locationService ?? FakeLocationService(),
     weatherService: FakeWeatherService(),
     now: now,
   );
@@ -223,5 +229,79 @@ void main() {
 
     await service.process('kenapa hujan terjadi');
     expect(dipanggil, 1);
+  });
+
+  test('rute ke Politeknik Negeri Batam menghasilkan CommandType.rute', () async {
+    final gemini = FakeGemini();
+    final service = buildService(gemini: gemini);
+
+    final result = await service.process('rute ke Politeknik Negeri Batam');
+
+    expect(result.type, CommandType.rute);
+    expect(result.isError, isFalse);
+    expect(gemini.jumlahPanggilan, 0);
+    expect(result.spokenText,
+        'Membuka Google Maps untuk rute ke Politeknik Negeri Batam.');
+    expect(result.displayValue, 'Politeknik Negeri Batam');
+  });
+
+  test('lokasi Politeknik Negeri Batam tetap CommandType.lokasi', () async {
+    final gemini = FakeGemini();
+    final service = buildService(gemini: gemini);
+
+    final result = await service.process('lokasi Politeknik Negeri Batam');
+
+    expect(result.type, CommandType.lokasi);
+    expect(result.isError, isFalse);
+    expect(gemini.jumlahPanggilan, 0);
+  });
+
+  test('navigasi ke bandara jalan kaki menghasilkan mode walking', () async {
+    final gemini = FakeGemini();
+    final service = buildService(gemini: gemini);
+
+    final result = await service.process('navigasi ke bandara jalan kaki');
+
+    expect(result.type, CommandType.rute);
+    expect(result.isError, isFalse);
+    expect(result.launchUri, isNotNull);
+    expect(result.launchUri!.queryParameters['travelmode'], 'walking');
+    expect(result.launchUri!.queryParameters['api'], '1');
+    expect(result.launchUri!.queryParameters['dir_action'], 'navigate');
+  });
+
+  test('tempat rute tidak ditemukan menghasilkan error ramah', () async {
+    final gemini = FakeGemini();
+    final service = buildService(
+      gemini: gemini,
+      locationService: FakeLocationService(
+        throwOnFind: AppException(ErrorType.apiError),
+      ),
+    );
+
+    final result = await service.process('rute ke tempat tidak ada');
+
+    expect(result.type, CommandType.rute);
+    expect(result.isError, isTrue);
+    expect(result.errorType, ErrorType.apiError);
+    expect(result.spokenText.toLowerCase(), contains('tidak bisa menemukan'));
+    expect(gemini.jumlahPanggilan, 0);
+  });
+
+  test('URL rute yang dihasilkan benar', () async {
+    final gemini = FakeGemini();
+    final service = buildService(gemini: gemini);
+
+    final result = await service.process('rute ke Politeknik Negeri Batam');
+
+    expect(result.launchUri, isNotNull);
+    final uri = result.launchUri!;
+    expect(uri.scheme, 'https');
+    expect(uri.host, 'www.google.com');
+    expect(uri.path, '/maps/dir/');
+    expect(uri.queryParameters['api'], '1');
+    expect(uri.queryParameters['destination'], '-6.8,112.1');
+    expect(uri.queryParameters['travelmode'], 'driving');
+    expect(uri.queryParameters['dir_action'], 'navigate');
   });
 }
